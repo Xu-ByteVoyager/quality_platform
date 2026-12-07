@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""
+qc - Cross-Path Code Quality Platform CLI
+Supports LVGL C/C++ UI, PetaLinux Linux Drivers, Mixed Repos, and Valgrind Memcheck.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# Resolve platform root via symlink realpath so qc works from ANY directory on the machine
+PLATFORM_ROOT = Path(__file__).resolve().parent.parent
+if str(PLATFORM_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLATFORM_ROOT))
+
+from checkers.dynamic_checker import check_valgrind
+from core.config import detect_project_profile, load_config
+from core.engine import run_check, run_fix
+from core.models import CheckResult
+from reporters.report_gen import print_terminal_report, write_reports
+
+
+CONVENTIONAL_COMMIT_RE = re.compile(
+    r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|driver|ui)(\([a-zA-Z0-9_.\-/]+\))?(!)?:\s+.+"
+)
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    project_root = Path(args.project).resolve() if args.project else Path.cwd().resolve()
+    if not project_root.exists():
+        print(f"[qc] ERROR: Project path does not exist: {project_root}", file=sys.stderr)
+        return 2
+
+    result = run_check(
+        project_root=project_root,
+        explicit_targets=args.targets or None,
+        staged=args.staged,
+        check_all=args.all,
+        profile_override=args.profile,
+        run_dynamic=args.dynamic,
+        strict=args.strict,
+        no_report=args.no_report,
+    )
+    print_terminal_report(result)
+    return 0 if result.passed else 1
+
+
+def cmd_fix(args: argparse.Namespace) -> int:
+    project_root = Path(args.project).resolve() if args.project else Path.cwd().resolve()
+    modified = run_fix(
+        project_root=project_root,
+        explicit_targets=args.targets or None,
+        staged=args.staged,
+        check_all=args.all,
+        profile_override=args.profile,
+    )
+    if modified:
+        print(f"[qc] Auto-formatted {len(modified)} file(s):")
+        for f in modified:
+            print(f"  - {f}")
+    else:
+        print("[qc] All target files already conform to formatting style.")
+    return 0
+
+
+def cmd_memcheck(args: argparse.Namespace) -> int:
+    t0 = time.time()
+    project_root = Path(args.project).resolve() if args.project else Path.cwd().resolve()
+    cfg = load_config(project_root)
+
+    issues, skipped = check_valgrind(
+        project_root=project_root,
+        cfg=cfg,
+        explicit_cmd=args.cmd,
+        explicit_timeout=args.timeout,
+        explicit_supp=args.suppressions,
+    )
+    result = CheckResult(
+        project_name=cfg["project_name"],
+        project_root=str(project_root),
+        profile="valgrind-memcheck",
+        checked_files=[args.cmd] if args.cmd else [str(t) for t in cfg.get("valgrind", {}).get("targets", [])],
+        issues=issues,
+        skipped_tools=skipped,
+        duration_sec=time.time() - t0,
+        fail_on="warning" if args.strict else cfg.get("fail_on", "error"),
+    )
+    result.compute_pass()
+    if not args.no_report:
+        rdir = Path(cfg.get("report_dir", ".quality-reports"))
+        if not rdir.is_absolute():
+            rdir = project_root / rdir
+        write_reports(result, rdir)
+    print_terminal_report(result)
+    return 0 if result.passed else 1
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    project_root = Path(args.project).resolve() if args.project else Path.cwd().resolve()
+    if not project_root.is_dir():
+        print(f"[qc] ERROR: Directory does not exist: {project_root}", file=sys.stderr)
+        return 2
+
+    profile = args.profile or detect_project_profile(project_root)
+    cfg_dst = project_root / ".quality.yaml"
+
+    if cfg_dst.exists() and not args.force:
+        print(f"[qc] .quality.yaml already exists at {cfg_dst} (use --force to overwrite).")
+    else:
+        tmpl = (PLATFORM_ROOT / "templates" / ".quality.yaml").read_text(encoding="utf-8")
+        content = tmpl.replace("__PROJECT_NAME__", project_root.name).replace("__PROFILE__", profile)
+        cfg_dst.write_text(content, encoding="utf-8")
+        print(f"[qc] Created {cfg_dst} (profile={profile})")
+
+    # Add .quality-reports/ to .gitignore if git repo
+    gitignore = project_root / ".gitignore"
+    if gitignore.is_file():
+        gi_text = gitignore.read_text(encoding="utf-8")
+        if ".quality-reports/" not in gi_text:
+            with gitignore.open("a", encoding="utf-8") as f:
+                f.write("\n# Quality Platform Reports\n.quality-reports/\n")
+            print(f"[qc] Added .quality-reports/ to {gitignore}")
+
+    # Install Git hooks
+    if not args.no_hooks:
+        git_dir_proc = subprocess.run(
+            ["git", "-C", str(project_root), "rev-parse", "--git-dir"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if git_dir_proc.returncode != 0:
+            print("[qc] Note: Not a git repository; skipped Git hook installation.")
+        else:
+            git_dir = Path(git_dir_proc.stdout.strip())
+            if not git_dir.is_absolute():
+                git_dir = (project_root / git_dir).resolve()
+            hooks_dir = git_dir / "hooks"
+            hooks_dir.mkdir(parents=True, exist_ok=True)
+            qc_abs = str((PLATFORM_ROOT / "bin" / "qc").resolve())
+
+            for hook_name in ("pre-commit", "commit-msg"):
+                tmpl_path = PLATFORM_ROOT / "hooks" / f"{hook_name}.tmpl"
+                dst_path = hooks_dir / hook_name
+                hook_content = tmpl_path.read_text(encoding="utf-8").replace("__QC_BIN__", qc_abs)
+                dst_path.write_text(hook_content, encoding="utf-8")
+                dst_path.chmod(dst_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                print(f"[qc] Installed Git hook: {dst_path}")
+
+    return 0
+
+
+def cmd_uninit(args: argparse.Namespace) -> int:
+    project_root = Path(args.project).resolve() if args.project else Path.cwd().resolve()
+    if not project_root.is_dir():
+        print(f"[qc] ERROR: Directory does not exist: {project_root}", file=sys.stderr)
+        return 2
+
+    removed_any = False
+
+    # 1. Safely remove only qc-managed Git hooks
+    git_dir_proc = subprocess.run(
+        ["git", "-C", str(project_root), "rev-parse", "--git-dir"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if git_dir_proc.returncode == 0:
+        git_dir = Path(git_dir_proc.stdout.strip())
+        if not git_dir.is_absolute():
+            git_dir = (project_root / git_dir).resolve()
+        hooks_dir = git_dir / "hooks"
+        for hook_name in ("pre-commit", "commit-msg"):
+            hook_path = hooks_dir / hook_name
+            if hook_path.is_file():
+                text = hook_path.read_text(encoding="utf-8", errors="ignore")
+                if "Managed by Quality Platform (qc)" in text:
+                    hook_path.unlink()
+                    print(f"[qc] Removed Git hook: {hook_path}")
+                    removed_any = True
+                else:
+                    print(f"[qc] Skipped non-qc Git hook: {hook_path}")
+
+    # 2. Remove .quality.yaml unless --keep-config is specified
+    cfg_path = project_root / ".quality.yaml"
+    if not args.keep_config and cfg_path.is_file():
+        cfg_path.unlink()
+        print(f"[qc] Removed config: {cfg_path}")
+        removed_any = True
+
+    # 3. Optionally purge .quality-reports/
+    reports_dir = project_root / ".quality-reports"
+    if args.purge_reports and reports_dir.is_dir():
+        shutil.rmtree(reports_dir)
+        print(f"[qc] Purged reports directory: {reports_dir}")
+        removed_any = True
+
+    if not removed_any:
+        print(f"[qc] Nothing to remove in {project_root}.")
+    else:
+        print(f"[qc] Successfully detached Quality Platform from {project_root}.")
+    return 0
+
+
+def cmd_check_commit_msg(args: argparse.Namespace) -> int:
+    msg_file = Path(args.msg_file)
+    if not msg_file.is_file():
+        print(f"[qc] ERROR: Commit message file not found: {msg_file}", file=sys.stderr)
+        return 1
+    lines = [l for l in msg_file.read_text(encoding="utf-8", errors="ignore").splitlines() if not l.startswith("#")]
+    if not lines:
+        print("[qc] ERROR: Empty commit message.", file=sys.stderr)
+        return 1
+    header = lines[0].strip()
+    if header.startswith("Merge ") or header.startswith("Revert "):
+        return 0
+    if not CONVENTIONAL_COMMIT_RE.match(header):
+        print("[qc] ERROR: Commit message does not follow Conventional Commits.", file=sys.stderr)
+        print(f"     Got     : {header}", file=sys.stderr)
+        print("     Expected: <type>(<scope>): <description>", file=sys.stderr)
+        print("     Types   : feat, fix, driver, ui, refactor, perf, docs, style, test, build, ci, chore", file=sys.stderr)
+        print("     Example : feat(ui): add LVGL status bar widget", file=sys.stderr)
+        print("               fix(driver): release DMA buffer on probe error", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    print(f"Quality Platform Root: {PLATFORM_ROOT}")
+    print("-" * 64)
+    tools = [
+        ("git", "Core", True, ""),
+        ("python3", "Core", True, ""),
+        ("perl", "PetaLinux Driver (checkpatch.pl)", True, ""),
+        ("clang-format", "LVGL / C / C++ Formatting", True, "clang-format"),
+        ("clang-tidy", "LVGL / C / C++ Static Analysis", True, "clang-tidy"),
+        ("cppcheck", "C / C++ / Kernel Static Analysis", True, "cppcheck"),
+        ("valgrind", "C / C++ / LVGL Dynamic Memcheck", True, "valgrind"),
+        ("sparse", "PetaLinux Driver Kernel Semantic Check", False, "sparse"),
+        ("shellcheck", "Shell Script Linter", False, "shellcheck"),
+        ("bear", "Makefile -> compile_commands.json", False, "bear"),
+    ]
+    missing_apt = []
+    for name, desc, required, apt_pkg in tools:
+        path = shutil.which(name)
+        status = "OK" if path else ("MISSING (required)" if required else "MISSING (optional)")
+        ver = ""
+        if path:
+            p = subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+            first = (p.stdout or p.stderr).splitlines()
+            ver = first[0].strip()[:48] if first else ""
+        elif apt_pkg:
+            missing_apt.append(apt_pkg)
+        print(f"  {name:<14} | {status:<18} | {ver or desc}")
+
+    cp = PLATFORM_ROOT / "vendor" / "checkpatch.pl"
+    print(f"  {'checkpatch.pl':<14} | {'OK' if cp.is_file() else 'MISSING':<18} | {cp}")
+    print("-" * 64)
+    if missing_apt:
+        print("Optional tools can be installed with:")
+        print(f"  sudo apt update && sudo apt install -y {' '.join(missing_apt)}")
+    else:
+        print("All recommended tools are installed!")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qc",
+        description="Cross-Path Code Quality Platform (LVGL C/C++ UI, PetaLinux Drivers, Valgrind)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_chk = sub.add_parser("check", help="Run code quality checks on any project path")
+    p_chk.add_argument("targets", nargs="*", help="Optional specific files or subdirectories")
+    p_chk.add_argument("-p", "--project", help="Path to target project (default: current directory)")
+    p_chk.add_argument("--staged", action="store_true", help="Check only Git staged files")
+    p_chk.add_argument("--all", action="store_true", help="Check all non-excluded files in project")
+    p_chk.add_argument("--profile", choices=["lvgl-ui", "petalinux-driver", "mixed", "general"], help="Override profile")
+    p_chk.add_argument("--dynamic", action="store_true", help="Also run configured Valgrind dynamic checks")
+    p_chk.add_argument("--strict", action="store_true", help="Treat warnings as blocking errors")
+    p_chk.add_argument("--no-report", action="store_true", help="Skip writing HTML/JSON report files")
+    p_chk.set_defaults(func=cmd_check)
+
+    p_fix = sub.add_parser("fix", help="Auto-format C/C++ files using clang-format")
+    p_fix.add_argument("targets", nargs="*", help="Optional specific files or subdirectories")
+    p_fix.add_argument("-p", "--project", help="Path to target project (default: current directory)")
+    p_fix.add_argument("--staged", action="store_true", help="Format only Git staged files")
+    p_fix.add_argument("--all", action="store_true", help="Format all non-excluded C/C++ files")
+    p_fix.add_argument("--profile", choices=["lvgl-ui", "petalinux-driver", "mixed"], help="Override profile")
+    p_fix.set_defaults(func=cmd_fix)
+
+    p_mem = sub.add_parser("memcheck", help="Run Valgrind dynamic memory check on executables/tests")
+    p_mem.add_argument("-p", "--project", help="Path to target project (default: current directory)")
+    p_mem.add_argument("--cmd", help="Executable command to run under Valgrind (e.g. './build/ui_tests')")
+    p_mem.add_argument("--timeout", type=int, default=60, help="Timeout in seconds (default: 60)")
+    p_mem.add_argument("--suppressions", help="Optional Valgrind .supp file path")
+    p_mem.add_argument("--strict", action="store_true", help="Fail on warnings as well as errors")
+    p_mem.add_argument("--no-report", action="store_true", help="Skip writing HTML/JSON report files")
+    p_mem.set_defaults(func=cmd_memcheck)
+
+    p_init = sub.add_parser("init", help="Initialize .quality.yaml and Git hooks for any project path")
+    p_init.add_argument("-p", "--project", help="Path to target project (default: current directory)")
+    p_init.add_argument("--profile", choices=["lvgl-ui", "petalinux-driver", "mixed", "general"], help="Project profile")
+    p_init.add_argument("--no-hooks", action="store_true", help="Create config without installing Git hooks")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing .quality.yaml")
+    p_init.set_defaults(func=cmd_init)
+
+    p_uninit = sub.add_parser(
+        "uninit",
+        aliases=["remove"],
+        help="Detach Quality Platform (remove qc Git hooks and .quality.yaml) from any project path",
+    )
+    p_uninit.add_argument("-p", "--project", help="Path to target project (default: current directory)")
+    p_uninit.add_argument("--keep-config", action="store_true", help="Only remove Git hooks, keep .quality.yaml")
+    p_uninit.add_argument("--purge-reports", action="store_true", help="Also delete .quality-reports/ directory")
+    p_uninit.set_defaults(func=cmd_uninit)
+
+    p_cm = sub.add_parser("check-commit-msg", help="Validate Conventional Commits message file")
+    p_cm.add_argument("msg_file", help="Path to commit message file")
+    p_cm.set_defaults(func=cmd_check_commit_msg)
+
+    p_doc = sub.add_parser("doctor", help="Check installed tools and platform environment")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

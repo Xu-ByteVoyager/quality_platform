@@ -1,0 +1,9 @@
+# Default Valgrind suppressions template for C/C++/LVGL projects
+# Add project-specific SDL/X11/glibc suppressions here if needed.
+{
+   dl_init_still_reachable
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   ...
+   fun:_dl_init
+}

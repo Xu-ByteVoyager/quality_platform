@@ -1,0 +1,10 @@
+# Cppcheck suppressions for Linux Kernel / PetaLinux Drivers
+missingIncludeSystem
+missingInclude
+unmatchedSuppression
+# Kernel callbacks and module entry/exit functions are invoked by kernel macros
+unusedFunction
+# Avoid false positives on kernel-specific macros/attributes
+unknownMacro
+*:*build/*
+*:*components/yocto/*

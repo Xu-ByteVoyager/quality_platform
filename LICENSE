@@ -1,0 +1,15 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+This project is licensed under the GNU General Public License v2.0 (GPL-2.0),
+which is fully compatible with the vendored Linux kernel scripts in `vendor/`
+(checkpatch.pl, spelling.txt, const_structs.checkpatch).
+
+You may obtain a full copy of the GNU General Public License v2.0 at:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+
+Summary of Permissions & Conditions:
+- Commercial use, modification, distribution, and private use are permitted.
+- Distributed modifications must also be licensed under GPL-2.0 and include
+  source code and copyright/license notices.
+- Provided "AS IS" without warranty of any kind.

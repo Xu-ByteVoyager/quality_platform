@@ -1,0 +1,72 @@
+# Quality Platform Project Configuration
+# Place this file at the root of any project (at any filesystem path).
+
+project_name: __PROJECT_NAME__
+
+# Primary profile: lvgl-ui | petalinux-driver | mixed | general
+profile: __PROFILE__
+
+# Gate policy: "error" blocks commit on Error only (Warning notifies); "warning" blocks on both
+fail_on: error
+
+# clang-format mismatch severity: warning (recommended) | error
+format_severity: warning
+
+# File/directory exclusions (glob patterns relative to project root)
+exclude:
+  - ".git/**"
+  - ".quality-reports/**"
+  - "build/**"
+  - "out/**"
+  - "images/**"
+  - "components/yocto/**"
+  - "third_party/**"
+  - "thirdparty/**"
+  - "**/third_party/**"
+  - "**/thirdparty/**"
+  - "**/lvgl/**"
+  - "**/lv_drivers/**"
+
+# For "mixed" projects containing both UI and PetaLinux drivers:
+path_profiles:
+  - pattern: "project-spec/meta-user/recipes-modules/**"
+    profile: petalinux-driver
+  - pattern: "drivers/**"
+    profile: petalinux-driver
+  - pattern: "ui/**"
+    profile: lvgl-ui
+  - pattern: "src/**"
+    profile: lvgl-ui
+
+# Engineering hygiene rules
+hygiene:
+  max_file_size_mb: 5
+  check_crlf: true
+  check_secrets: true
+  check_conflict_markers: true
+
+# C/C++/LVGL static analysis options
+cpp:
+  compile_commands_dir: "build"   # Directory containing compile_commands.json (auto-detected if empty)
+  extra_include_dirs: []          # Optional extra -I paths for cppcheck/clang-tidy
+
+# PetaLinux driver options
+petalinux:
+  kernel_dir: ""                  # Optional: PetaLinux kernel-build-artifacts path for sparse (make C=1)
+  arch: "arm64"
+  cross_compile: "aarch64-linux-gnu-"
+  checkpatch_extra_args: []       # Optional extra flags passed to checkpatch.pl
+
+# Valgrind dynamic memory check (x86 user-space C/C++/LVGL executables & unit tests)
+valgrind:
+  enabled: false
+  run_on_commit: false            # Set true only for fast (<10s) unit test binaries
+  targets: []
+    # Example:
+    # - cmd: "./build/ui_unit_tests"
+    #   timeout: 60
+  suppressions: ""                # Optional path to .supp file
+  treat_still_reachable_as: warning
+
+# Report output directory (relative to project root, or absolute path)
+report_dir: ".quality-reports"

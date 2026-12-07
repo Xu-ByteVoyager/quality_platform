@@ -1,0 +1,11 @@
+# Cppcheck suppressions for LVGL / C / C++ UI projects
+# Ignore missing system/LVGL headers when running standalone without full include paths
+missingIncludeSystem
+missingInclude
+unmatchedSuppression
+# Third-party directories
+*:*lvgl/*
+*:*lv_drivers/*
+*:*third_party/*
+*:*thirdparty/*
+*:*build/*

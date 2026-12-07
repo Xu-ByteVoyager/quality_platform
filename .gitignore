@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.quality-reports/
+.DS_Store
+*.swp
+*.swo

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Managed by Quality Platform (qc)
+# Works from any project path using absolute platform path.
+set -euo pipefail
+
+QC_BIN="__QC_BIN__"
+PROJECT_ROOT="$(git rev-parse --show-toplevel)"
+
+if [ ! -x "$QC_BIN" ]; then
+    echo "[qc] ERROR: Quality Platform binary not found at $QC_BIN" >&2
+    exit 1
+fi
+
+echo "[qc] Running pre-commit quality gate on staged files..."
+exec "$QC_BIN" check --staged -p "$PROJECT_ROOT"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Managed by Quality Platform (qc)
+# Validates Conventional Commits format.
+set -euo pipefail
+
+QC_BIN="__QC_BIN__"
+COMMIT_MSG_FILE="$1"
+
+if [ ! -x "$QC_BIN" ]; then
+    echo "[qc] ERROR: Quality Platform binary not found at $QC_BIN" >&2
+    exit 1
+fi
+
+exec "$QC_BIN" check-commit-msg "$COMMIT_MSG_FILE"

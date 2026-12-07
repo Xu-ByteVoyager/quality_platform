@@ -1,0 +1,20 @@
+# LVGL / C / C++ UI Formatting Profile
+# Aligned with Google/LLVM style adapted for embedded C/C++ and LVGL
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Inline
+IndentCaseLabels: true
+NamespaceIndentation: None
+SortIncludes: false
+AlignConsecutiveMacros: true
+SpacesBeforeTrailingComments: 2
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 2
